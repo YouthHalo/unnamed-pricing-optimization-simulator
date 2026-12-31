@@ -24,6 +24,16 @@ describe("demand model", () => {
     expect(premium).toBeLessThan(baseline);
   });
 
+  it("sums expected profit over all seasonal arrival phases", () => {
+    const seasonalConfig = { ...config, arrivals: 400, seasonality: true };
+    const price = makePriceArms(seasonalConfig)[0];
+    let expectedTotal = 0;
+    for (let tick = 0; tick < seasonalConfig.arrivals; tick += 1) {
+      expectedTotal += (price - seasonalConfig.unitCost) * conversionProbability(price, seasonalConfig, 82, tick);
+    }
+    expect(expectedGrossProfit(price, seasonalConfig, 82)).toBeCloseTo(expectedTotal, 10);
+  });
+
   it("maps expected units to a monotone binary conversion probability", () => {
     const baseline = conversionProbability(12, config, 82, 10);
     const higherPrice = conversionProbability(14, config, 82, 10);
@@ -69,6 +79,11 @@ describe("pricing simulation", () => {
     expect(first.arms.reduce((sum, arm) => sum + arm.selectionProbability, 0)).toBeCloseTo(1);
   });
 
+  it("initializes every arm with the low-conversion Beta prior", () => {
+    const result = new PricingSimulation(config, SKU_PRESETS[0].baseDemand).snapshot();
+    expect(result.arms.every((arm) => arm.posteriorAlpha === 0.25 && arm.posteriorBeta === 8)).toBe(true);
+  });
+
   it("steps forward without exceeding the arrival budget", () => {
     const simulation = new PricingSimulation({ ...config, arrivals: 12 }, SKU_PRESETS[0].baseDemand);
     expect(simulation.snapshot().estimatedElasticity).toBeNull();
@@ -77,23 +92,18 @@ describe("pricing simulation", () => {
     expect(simulation.snapshot().completed).toBe(true);
   });
 
-  it("uses a pathwise CRN oracle that dominates policies under the same shocks", () => {
+  it("evaluates one fixed expected-profit-best oracle arm with its own inventory cap", () => {
     const result = new PricingSimulation({ ...config, arrivals: 240, inventory: 2 }, SKU_PRESETS[0].baseDemand).runToEnd();
-    const totals = { oracle: 0, static: 0, ab: 0, thompson: 0 };
-    result.arrivalLog.forEach((row) => {
-      totals.oracle += row.oracleProfit;
-      totals.static += row.staticProfit;
-      totals.ab += row.abProfit;
-      totals.thompson += row.tsProfit;
-      expect(totals.oracle).toBeGreaterThanOrEqual(totals.static);
-      expect(totals.oracle).toBeGreaterThanOrEqual(totals.ab);
-      expect(totals.oracle).toBeGreaterThanOrEqual(totals.thompson);
-    });
+    const totals = result.arrivalLog.reduce((sum, row) => sum + row.oracleProfit, 0);
     expect(result.arrivalLog).toHaveLength(240);
-    expect(result.oracleProfit).toBe(totals.oracle);
+    expect(result.oracleProfit).toBe(totals);
+    expect(totals / (result.theoreticalOptimum - config.unitCost)).toBeLessThanOrEqual(2);
+    expect(result.arrivalLog.every((row) =>
+      row.oracleProfit === 0 || row.oracleProfit === result.theoreticalOptimum - config.unitCost,
+    )).toBe(true);
   });
 
-  it("plots the feasible arm with the highest expected profit as the optimum", () => {
+  it("uses the feasible arm with the highest horizon expected profit as the optimum", () => {
     const simulation = new PricingSimulation(config, SKU_PRESETS[0].baseDemand);
     const bestExpectedPrice = makePriceArms(config).reduce((best, price) =>
       expectedGrossProfit(price, config, SKU_PRESETS[0].baseDemand) > expectedGrossProfit(best, config, SKU_PRESETS[0].baseDemand) ? price : best,
@@ -101,14 +111,56 @@ describe("pricing simulation", () => {
     expect(simulation.snapshot().theoreticalOptimum).toBe(bestExpectedPrice);
   });
 
+  it("censors stockout arrivals for every policy's learning observations", () => {
+    const result = new PricingSimulation({ ...config, arrivals: 240, inventory: 1 }, SKU_PRESETS[0].baseDemand).runToEnd();
+    const firstCensoredArrival = result.decisionLog.find((entry) => entry.censored)?.tick;
+    expect(firstCensoredArrival).toBeDefined();
+    expect(result.decisionLog.filter((entry) => entry.censored).length).toBeGreaterThan(0);
+    expect(result.arms.reduce((sum, arm) => sum + arm.samples, 0)).toBe(firstCensoredArrival! - 1);
+    expect(result.decisionLog.find((entry) => entry.censored)?.converted).toBe(false);
+    expect(result.arms.reduce((sum, arm) => sum + arm.samples, 0))
+      .toBe(result.arrivalLog.filter((row) => !row.tsCensored).length);
+    expect(result.abArmSamples.reduce((sum, samples) => sum + samples, 0))
+      .toBe(result.arrivalLog.filter((row) => !row.abCensored).length);
+    expect(result.arrivalLog.some((row) => row.staticCensored)).toBe(true);
+    expect(result.arrivalLog.some((row) => row.abCensored)).toBe(true);
+    expect(result.arrivalLog.some((row) => row.tsCensored)).toBe(true);
+  });
+
+  it("converges on the theoretical dollar-profit-maximizing arm without stockouts", () => {
+    const longRunConfig = { ...config, elasticity: -3, arrivals: 40000, inventory: 1000000 };
+    const result = new PricingSimulation(longRunConfig, SKU_PRESETS[0].baseDemand).runToEnd();
+    const optimumIndex = result.arms.reduce((bestIndex, arm, index, arms) =>
+      arm.expectedProfit > arms[bestIndex].expectedProfit ? index : bestIndex,
+    0);
+    const mostPulledIndex = result.arms.reduce((bestIndex, arm, index, arms) =>
+      arm.samples > arms[bestIndex].samples ? index : bestIndex,
+    0);
+    const highestProbabilityIndex = result.arms.reduce((bestIndex, arm, index, arms) =>
+      arm.selectionProbability > arms[bestIndex].selectionProbability ? index : bestIndex,
+    0);
+
+    expect(result.arms[optimumIndex].expectedProfit).toBeGreaterThan(
+      Math.max(...result.arms.filter((_, index) => index !== optimumIndex).map((arm) => arm.expectedProfit)),
+    );
+    expect(mostPulledIndex).toBe(optimumIndex);
+    expect(highestProbabilityIndex).toBe(optimumIndex);
+    expect(result.arms.reduce((sum, arm) => sum + arm.samples, 0)).toBe(longRunConfig.arrivals);
+    expect(result.arms[optimumIndex].samples).toBeGreaterThan(longRunConfig.arrivals / 2);
+    expect(result.policies.thompson.stockRemaining).toBeGreaterThan(0);
+  });
+
   it("exports the required arrival-by-arrival CSV columns and values", () => {
     const csv = buildArrivalCsv([{
       arrival: 1,
       seasonality: 0.88,
+      staticCensored: false,
       staticPrice: 12,
       staticProfit: 7.8,
+      abCensored: false,
       abPrice: 8.8,
       abProfit: 0,
+      tsCensored: false,
       tsPrice: 6.6,
       tsProfit: 2.4,
       oracleProfit: 15.8,

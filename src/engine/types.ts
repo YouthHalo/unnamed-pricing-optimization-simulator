@@ -55,10 +55,13 @@ export interface PolicySnapshot {
 export interface ArrivalLogEntry {
   arrival: number;
   seasonality: number;
+  staticCensored: boolean;
   staticPrice: number;
   staticProfit: number;
+  abCensored: boolean;
   abPrice: number;
   abProfit: number;
+  tsCensored: boolean;
   tsPrice: number;
   tsProfit: number;
   oracleProfit: number;
@@ -70,11 +73,12 @@ export interface SimulationSnapshot {
   completed: boolean;
   policies: Record<PolicyKey, PolicySnapshot>;
   arms: ArmSnapshot[];
+  abArmSamples: number[];
   estimatedElasticity: number | null;
   elasticityInterval: [number, number] | null;
   oracleProfit: number;
   theoreticalOptimum: number;
   demandCurve: Array<{ price: number; demand: number; profit: number }>;
-  decisionLog: Array<{ tick: number; policy: PolicyKey; price: number; converted: boolean; profit: number }>;
+  decisionLog: Array<{ tick: number; policy: PolicyKey; price: number; converted: boolean; censored: boolean; profit: number }>;
   arrivalLog: ArrivalLogEntry[];
 }

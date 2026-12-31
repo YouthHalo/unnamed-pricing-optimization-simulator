@@ -74,7 +74,7 @@ export default function ControlRail({ config, preset, onChange, onResetDefaults 
           </select>
         </label>
         <label className="toggle-row">
-          <span><strong>Weekly seasonality</strong><small>7-day demand multiplier</small></span>
+          <span><strong>Weekly seasonality</strong><small>Repeating 7-phase arrival blocks</small></span>
           <input type="checkbox" checked={config.seasonality} onChange={(event) => onChange("seasonality", event.target.checked)} />
         </label>
       </div>

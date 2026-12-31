@@ -1,4 +1,4 @@
-import { conversionProbability, estimateElasticity, expectedDemand, expectedGrossProfit, makePriceArms, seasonalityMultiplier } from "./demand";
+import { conversionProbability, estimateElasticity, expectedDemandOverHorizon, expectedGrossProfit, makePriceArms, seasonalityMultiplier } from "./demand";
 import { betaSample, createRandom } from "./random";
 import type { ArrivalLogEntry, ArmSnapshot, PolicyKey, PolicySnapshot, SimulationConfig, SimulationSnapshot } from "./types";
 
@@ -42,6 +42,7 @@ export class PricingSimulation {
   private readonly arrivalLog: ArrivalLogEntry[] = [];
   private tick = 0;
   private oracleProfit = 0;
+  private oracleStockRemaining: number;
   private elasticityFitted = false;
 
   constructor(config: SimulationConfig, baseDemand: number) {
@@ -51,18 +52,19 @@ export class PricingSimulation {
     this.shocks = Array.from({ length: config.arrivals }, () => shockRandom());
     this.random = createRandom(config.seed ^ 0x6d2b79f5);
     this.prices = makePriceArms(config);
+    this.oracleStockRemaining = config.inventory;
     this.oracle = this.prices.reduce((best, price) =>
       expectedGrossProfit(price, config, baseDemand) > expectedGrossProfit(best, config, baseDemand) ? price : best,
     this.prices[0]);
     this.arms = this.prices.map((price) => ({
       price,
       margin: (price - config.unitCost) / price,
-      expectedDemand: expectedDemand(price, config, baseDemand, 0, config.seasonality),
+      expectedDemand: expectedDemandOverHorizon(price, config, baseDemand),
       expectedProfit: expectedGrossProfit(price, config, baseDemand),
       conversions: 0,
       samples: 0,
-      alpha: 1,
-      beta: 1,
+      alpha: 0.25,
+      beta: 8,
     }));
     this.policies = {
       static: this.createPolicy(Math.max(config.initialPrice, this.minimumAllowedPrice())),
@@ -96,8 +98,8 @@ export class PricingSimulation {
       const price = minPrice + ((maxPrice - minPrice) * index) / 40;
       return {
         price,
-        demand: expectedDemand(price, this.config, this.baseDemand, this.tick, this.config.seasonality),
-        profit: expectedGrossProfit(price, this.config, this.baseDemand, this.tick),
+        demand: expectedDemandOverHorizon(price, this.config, this.baseDemand),
+        profit: expectedGrossProfit(price, this.config, this.baseDemand),
       };
     });
     const arms = this.arms.map((arm): ArmSnapshot => ({
@@ -124,12 +126,13 @@ export class PricingSimulation {
         thompson: this.snapshotPolicy("thompson"),
       },
       arms,
+      abArmSamples: this.abSamples.slice(),
       estimatedElasticity: elasticity.estimate,
       elasticityInterval: elasticity.interval,
       oracleProfit: this.oracleProfit,
       theoreticalOptimum: this.oracle,
       demandCurve: curve,
-      decisionLog: this.decisionLog.slice(-18),
+      decisionLog: this.decisionLog.slice(),
       arrivalLog: this.arrivalLog,
     };
   }
@@ -166,7 +169,11 @@ export class PricingSimulation {
     };
     const units: Record<PolicyKey, number> = { static: 0, ab: 0, thompson: 0 };
     const arrivalProfits: Record<PolicyKey, number> = { static: 0, ab: 0, thompson: 0 };
-    const thompsonHadInventory = this.policies.thompson.stockRemaining > 0;
+    const hadInventory: Record<PolicyKey, boolean> = {
+      static: this.policies.static.stockRemaining > 0,
+      ab: this.policies.ab.stockRemaining > 0,
+      thompson: this.policies.thompson.stockRemaining > 0,
+    };
     (Object.keys(this.policies) as PolicyKey[]).forEach((key) => {
       const policy = this.policies[key];
       const price = prices[key];
@@ -196,16 +203,18 @@ export class PricingSimulation {
     // are not counted as failed conversions.
     const thompsonArm = this.arms[thompsonIndex];
     const converted = units.thompson > 0;
-    if (thompsonHadInventory) {
+    if (hadInventory.thompson) {
       thompsonArm.samples += 1;
       thompsonArm.conversions += Number(converted);
       thompsonArm.alpha += Number(converted);
       thompsonArm.beta += Number(!converted);
     }
 
-    this.abSamples[abIndex] += 1;
-    this.abConversions[abIndex] += Number(units.ab > 0);
-    this.abProfit[abIndex] += units.ab * (prices.ab - this.config.unitCost);
+    if (hadInventory.ab) {
+      this.abSamples[abIndex] += 1;
+      this.abConversions[abIndex] += Number(units.ab > 0);
+      this.abProfit[abIndex] += units.ab * (prices.ab - this.config.unitCost);
+    }
     const explorationEnds = tick + 1 >= Math.floor(this.config.arrivals * 0.3);
     if (explorationEnds && !this.elasticityFitted) {
       [1, 5].forEach((index) => {
@@ -217,25 +226,35 @@ export class PricingSimulation {
       });
       this.elasticityFitted = true;
     }
-    const feasiblePrices = [...this.prices, prices.static];
-    const oracleArrivalProfit = feasiblePrices.reduce((best, price) => {
-      if (shock >= conversionProbability(price, this.config, this.baseDemand, tick)) return best;
-      return Math.max(best, price - this.config.unitCost);
-    }, 0);
+    const oracleConverted = this.oracleStockRemaining > 0
+      && shock < conversionProbability(this.oracle, this.config, this.baseDemand, tick);
+    const oracleUnits = Number(oracleConverted);
+    const oracleArrivalProfit = oracleUnits * (this.oracle - this.config.unitCost);
     this.oracleProfit += oracleArrivalProfit;
+    this.oracleStockRemaining -= oracleUnits;
     this.arrivalLog.push({
       arrival: tick + 1,
       seasonality: seasonalityMultiplier(tick, seasonality),
+      staticCensored: !hadInventory.static,
       staticPrice: prices.static,
       staticProfit: arrivalProfits.static,
+      abCensored: !hadInventory.ab,
       abPrice: prices.ab,
       abProfit: arrivalProfits.ab,
+      tsCensored: !hadInventory.thompson,
       tsPrice: prices.thompson,
       tsProfit: arrivalProfits.thompson,
       oracleProfit: oracleArrivalProfit,
     });
     if (this.decisionLog.length < 2000) {
-      this.decisionLog.push({ tick: tick + 1, policy: "thompson", price: prices.thompson, converted, profit: this.policies.thompson.profit });
+      this.decisionLog.push({
+        tick: tick + 1,
+        policy: "thompson",
+        price: prices.thompson,
+        converted,
+        censored: !hadInventory.thompson,
+        profit: this.policies.thompson.profit,
+      });
     }
   }
 
@@ -263,7 +282,8 @@ export class PricingSimulation {
     let selectedScore = -Infinity;
     this.arms.forEach((arm, index) => {
       const sampledConversion = betaSample(arm.alpha, arm.beta, this.random);
-      const score = sampledConversion * arm.margin;
+      // Thompson draws are ranked by expected dollar contribution, not margin rate.
+      const score = sampledConversion * (arm.price - this.config.unitCost);
       if (score > selectedScore) {
         selectedScore = score;
         selectedIndex = index;
@@ -280,7 +300,7 @@ export class PricingSimulation {
       let bestIndex = 0;
       let bestScore = -Infinity;
       this.arms.forEach((arm, index) => {
-        const score = betaSample(arm.alpha, arm.beta, random) * arm.margin;
+        const score = betaSample(arm.alpha, arm.beta, random) * (arm.price - this.config.unitCost);
         if (score > bestScore) {
           bestScore = score;
           bestIndex = index;

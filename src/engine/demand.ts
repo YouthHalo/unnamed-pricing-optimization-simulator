@@ -25,15 +25,36 @@ export function expectedDemand(
     * seasonalityMultiplier(tick, seasonality);
 }
 
+/**
+ * Sums Bernoulli expected dollar profit across the full horizon. Demand is constant
+ * within each 200-arrival seasonality phase, so phase aggregation preserves the sum.
+ */
 export function expectedGrossProfit(
   price: number,
   config: SimulationConfig,
   baseDemand: number,
-  tick = 0,
 ): number {
-  return Math.max(0, price - config.unitCost)
-    * conversionProbability(price, config, baseDemand, tick)
-    * config.arrivals;
+  const unitProfit = Math.max(0, price - config.unitCost);
+  let horizonProfit = 0;
+  for (let tick = 0; tick < config.arrivals; tick += 200) {
+    const phaseArrivals = Math.min(200, config.arrivals - tick);
+    horizonProfit += phaseArrivals * unitProfit * conversionProbability(price, config, baseDemand, tick);
+  }
+  return horizonProfit;
+}
+
+/** Sums expected units across the horizon using each repeating seasonality phase. */
+export function expectedDemandOverHorizon(
+  price: number,
+  config: SimulationConfig,
+  baseDemand: number,
+): number {
+  let horizonDemand = 0;
+  for (let tick = 0; tick < config.arrivals; tick += 200) {
+    const phaseArrivals = Math.min(200, config.arrivals - tick);
+    horizonDemand += phaseArrivals * expectedDemand(price, config, baseDemand, tick, config.seasonality);
+  }
+  return horizonDemand;
 }
 
 export function conversionProbability(
