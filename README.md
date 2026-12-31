@@ -2,7 +2,7 @@
 
 An interactive browser-based simulator for comparing static pricing, classical A/B testing, and Thompson Sampling under synthetic demand assumptions. It is a pricing decision simulator, not a production pricing optimizer or a real-world demand forecast.
 
-**Live Demo (GitHub Pages):** [https://example.github.io/unnamed-pricing-optimization-simulator/](https://example.github.io/unnamed-pricing-optimization-simulator/)
+**Live Demo (GitHub Pages):** [https://youthhalo.github.io/Pricing-Optimization-Simulator/](https://youthhalo.github.io/Pricing-Optimization-Simulator/)
 
 ![Dashboard screenshot](./docs/screenshot.png)
 
@@ -28,7 +28,7 @@ The oracle is a fixed expected-profit-maximizing arm evaluated on the same arriv
 - **Inventory and censoring:** An arrival is censored after a policy's stock reaches zero. Stockouts do not count as failed conversions or contribute to policy learning.
 - **Common Random Numbers:** Every policy and the oracle receive the same shock stream, so differences in realized results mostly reflect policy behavior.
 - **Oracle:** A fixed arm maximizing expected gross profit over the horizon is tested separately under its own inventory cap.
-- **Export:** `Build Arrival CSV` downloads an arrival-by-arrival log, including seasonality, prices, profits, and stockout flags for each policy.
+- **Export:** `Export CSV` downloads an arrival-by-arrival log, including seasonality, prices, profits, and stockout flags for each policy.
 - **Layout:** `/src/engine/` holds demand, random, SKU, export, and simulation logic; `/src/components/` contains the React UI and `/src/engine/simulation.test.ts` covers demand and policy behavior.
 
 ## Known Limitations & Assumptions
