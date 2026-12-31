@@ -1,0 +1,40 @@
+import type { SkuPreset } from "./types";
+
+export const SKU_PRESETS: SkuPreset[] = [
+  {
+    id: "cable",
+    name: "Commodified USB-C Cable",
+    category: "Accessories · high substitutability",
+    description: "A price-sensitive commodity with abundant alternatives.",
+    unitCost: 4.2,
+    initialPrice: 12,
+    baseDemand: 82,
+    elasticity: -2.4,
+    inventory: 1500,
+    marginFloor: 18,
+  },
+  {
+    id: "kettle",
+    name: "Specialty Pour-Over Kettle",
+    category: "Kitchen · considered purchase",
+    description: "A differentiated specialty item with moderate sensitivity.",
+    unitCost: 28,
+    initialPrice: 68,
+    baseDemand: 34,
+    elasticity: -1.3,
+    inventory: 900,
+    marginFloor: 22,
+  },
+  {
+    id: "filter",
+    name: "Replacement Water Filter",
+    category: "Consumables · repeat purchase",
+    description: "A low-elasticity replacement part with recurring demand.",
+    unitCost: 9.5,
+    initialPrice: 24,
+    baseDemand: 56,
+    elasticity: -0.6,
+    inventory: 1200,
+    marginFloor: 15,
+  },
+];
